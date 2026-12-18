@@ -12,9 +12,11 @@ Metrolist Focus is an iPhone build of [Metrolist](https://github.com/MetrolistGr
 
 ## Build and maintain
 
-Use **Actions → Build Metrolist Focus IPA → Run workflow**. Leave the upstream tag empty for the latest stable release. For the first hosted run, enable **check_baseline** to verify the stock build on the same runner. For a new Focus build of an upstream version already published here, increase **focus_revision**.
+Use **Actions → Build Metrolist Focus IPA → Run workflow**. Leave the upstream tag empty for the latest stable release. Enable **link_only** to diagnose the device framework link without publishing. For a new Focus build of an upstream version already published here, increase **focus_revision**.
 
 The same workflow checks the latest stable upstream release each Monday. Already published versions skip the hosted Mac job. Each build resolves the selected tag to a commit, applies [the patch](patches/hide-podcasts.patch), runs the Home regression tests on iOS Simulator, and uses upstream's device IPA script. Any failed check blocks publication.
+
+The weekly run skips the pinned v14.2.0 commit because its release link exhausted the 4.5 GiB heap on the free Mac runner. Later stable releases remain eligible. [Link-only diagnostic](https://github.com/peepo101/metrolist-focus/actions/runs/50394374713)
 
 The patch makes the shared getter read-only, removes the switch and its settings ordering entry, and treats the old preference as retired so historical backups remain valid. It also checks fresh settings, old preferences, backup import, the saved Podcasts startup tab, and restored Home filtering.
 
