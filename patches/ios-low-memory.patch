@@ -1,0 +1,19 @@
+diff --git a/shared/build.gradle.kts b/shared/build.gradle.kts
+index 6a9d8df..3f208da 100644
+--- a/shared/build.gradle.kts
++++ b/shared/build.gradle.kts
+@@ -20,4 +20,5 @@ import org.gradle.jvm.toolchain.JvmVendorSpec
+ import org.gradle.process.CommandLineArgumentProvider
+ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
++import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
+ import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
+ import java.io.File
+@@ -346,4 +347,8 @@ kotlin {
+             isStatic = true
+             freeCompilerArgs += "-Xadd-light-debug=enable"
++            if (iosTarget.name == "iosArm64" && buildType == NativeBuildType.RELEASE) {
++                optimized = false
++                debuggable = true
++            }
+         }
+     }

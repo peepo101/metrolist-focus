@@ -14,6 +14,8 @@ Metrolist Focus is an iPhone build of [Metrolist](https://github.com/MetrolistGr
 
 Use **Actions → Build Metrolist Focus IPA → Run workflow**. Leave the upstream tag empty for the latest stable release. Enable **link_only** to diagnose the device framework link without publishing. For a new Focus build of an upstream version already published here, increase **focus_revision**.
 
+Enable **low_memory** to compile the iPhone framework without Kotlin/Native optimization. This mode can increase app size or reduce performance. Release builds in either mode require passing the iOS Simulator tests and verifying the IPA before publication.
+
 The same workflow checks the latest stable upstream release each Monday. Already published versions skip the hosted Mac job. Each build resolves the selected tag to a commit, applies [the patch](patches/hide-podcasts.patch), runs the Home regression tests on iOS Simulator, and uses upstream's device IPA script. Any failed check blocks publication.
 
 The weekly run skips the pinned v14.2.0 commit because its release link exhausted the 4.5 GiB heap on the free Mac runner. Later stable releases remain eligible. [Link-only diagnostic](https://github.com/peepo101/metrolist-focus/actions/runs/50394374713)

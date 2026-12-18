@@ -18,6 +18,10 @@ on:
         description: Diagnose the device framework link without running tests or publishing.
         type: boolean
         default: false
+      low_memory:
+        description: Compile the iPhone framework without Kotlin/Native optimization.
+        type: boolean
+        default: false
   schedule:
     - cron: '27 13 * * 1'
 
@@ -59,13 +63,13 @@ jobs:
             echo "upstream_tag=$upstream_tag"
             echo "upstream_commit=$upstream_commit"
             echo "focus_tag=$focus_tag"
-            if [[ "$GITHUB_EVENT_NAME" == schedule && "$upstream_commit" == 837bf3e981fe672fa0f6a0a839017936b5235d6e ]]; then
+            if [[ -n "$existing" ]]; then
               echo 'build=false'
-              echo 'Skipping v14.2.0 because its release link exhausted the 4.5 GiB heap on the free macOS runner.' >&2
-            elif [[ -z "$existing" ]]; then
-              echo 'build=true'
+            elif [[ "$GITHUB_EVENT_NAME" == schedule && "$upstream_commit" == 837bf3e981fe672fa0f6a0a839017936b5235d6e ]]; then
+              echo 'build=false'
+              echo 'Skipping the known failing optimized v14.2.0 build on the free macOS runner.' >&2
             else
-              echo 'build=false'
+              echo 'build=true'
             fi
           } >> "$GITHUB_OUTPUT"
 
@@ -102,7 +106,7 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
       - name: Verify unmodified upstream build
-        if: inputs.check_baseline && !inputs.link_only
+        if: inputs.check_baseline && !inputs.link_only && !inputs.low_memory
         working-directory: upstream
         run: |
           ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-configuration-cache
@@ -117,24 +121,10 @@ jobs:
           git apply --check --index ../patches/hide-podcasts.patch
           git apply --index ../patches/hide-podcasts.patch
           test "$(bash scripts/ios_version.sh)" = "${UPSTREAM_TAG#v}"
-      - name: Compile the simulator tests
-        if: "!inputs.link_only"
+      - name: Disable optimization for the iPhone framework
+        if: inputs.low_memory
         working-directory: upstream
-        run: ./gradlew :shared:linkDebugTestIosSimulatorArm64 --no-configuration-cache --info
-      - name: Test podcast hiding on iOS Simulator
-        if: "!inputs.link_only"
-        working-directory: upstream
-        run: |
-          device=$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          print(next(device["udid"] for runtime, items in devices.items()
-                     if ".iOS-" in runtime for device in items
-                     if device["name"].startswith("iPhone")))
-          ')
-          trap 'xcrun simctl shutdown "$device" || true' EXIT
-          xcrun simctl bootstatus "$device" -b
-          ./gradlew :shared:iosSimulatorArm64Test --device "$device" --tests '*HomePageParsingTest*' --no-configuration-cache
+        run: git apply --index ../patches/ios-low-memory.patch
       - name: Link device framework
         working-directory: upstream
         env:
@@ -150,6 +140,26 @@ jobs:
         env:
           GRADLE_OPTS: ${{ env.RELEASE_GRADLE_OPTS }}
         run: ./scripts/build_ios.sh --ipa
+      - name: Compile the simulator tests
+        if: "!inputs.link_only"
+        working-directory: upstream
+        run: |
+          ./gradlew --stop
+          ./gradlew :shared:linkDebugTestIosSimulatorArm64 --no-configuration-cache --info
+      - name: Test podcast hiding on iOS Simulator
+        if: "!inputs.link_only"
+        working-directory: upstream
+        run: |
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(device["udid"] for runtime, items in devices.items()
+                     if ".iOS-" in runtime for device in items
+                     if device["name"].startswith("iPhone")))
+          ')
+          trap 'xcrun simctl shutdown "$device" || true' EXIT
+          xcrun simctl bootstatus "$device" -b
+          ./gradlew :shared:iosSimulatorArm64Test --device "$device" --tests '*HomePageParsingTest*' --no-configuration-cache
       - name: Verify and collect release files
         if: "!inputs.link_only"
         env:
@@ -202,12 +212,16 @@ jobs:
           FOCUS_TAG: ${{ needs.resolve.outputs.focus_tag }}
           UPSTREAM_TAG: ${{ needs.resolve.outputs.upstream_tag }}
           UPSTREAM_COMMIT: ${{ needs.resolve.outputs.upstream_commit }}
+          LOW_MEMORY: ${{ inputs.low_memory }}
         run: |
           (cd release && sha256sum -c SHA256SUMS.txt)
           cat > "$RUNNER_TEMP/focus-notes.md" <<EOF
           Built from [$UPSTREAM_TAG](https://github.com/MetrolistGroup/Metrolist/tree/$UPSTREAM_COMMIT) with the Focus podcast-hiding patch. The app uses an ad hoc signature. Install it through AltStore to sign it for your iPhone.
 
-          The source archive contains the patched upstream tree, including submodules. This release's Git tag points to the Focus workflow and patch used for the build.
+          The source archive contains the patched upstream tree, including submodules. This release's Git tag points to the Focus workflow and patches used for the build.
           EOF
+          if [[ "$LOW_MEMORY" == true ]]; then
+            printf '\nThis IPA uses an unoptimized Kotlin/Native framework. It may be larger or run slower.\n' >> "$RUNNER_TEMP/focus-notes.md"
+          fi
           gh release create "$FOCUS_TAG" release/* --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Metrolist Focus $FOCUS_TAG" --notes-file "$RUNNER_TEMP/focus-notes.md"
