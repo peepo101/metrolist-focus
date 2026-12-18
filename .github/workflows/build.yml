@@ -107,7 +107,7 @@ jobs:
         run: |
           git apply --check --index ../patches/hide-podcasts.patch
           git apply --index ../patches/hide-podcasts.patch
-          test "$(./scripts/ios_version.sh)" = "${UPSTREAM_TAG#v}"
+          test "$(bash scripts/ios_version.sh)" = "${UPSTREAM_TAG#v}"
       - name: Test podcast hiding on iOS Simulator
         working-directory: upstream
         run: |
