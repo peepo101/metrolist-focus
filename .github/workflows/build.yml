@@ -14,6 +14,10 @@ on:
         description: Build the upstream IPA once to verify the runner and toolchain.
         type: boolean
         default: false
+      link_only:
+        description: Diagnose the device framework link without running tests or publishing.
+        type: boolean
+        default: false
   schedule:
     - cron: '27 13 * * 1'
 
@@ -69,6 +73,8 @@ jobs:
     timeout-minutes: 120
     env:
       ORG_GRADLE_PROJECT_org.gradle.workers.max: '2'
+      RELEASE_GRADLE_OPTS: >-
+        -Dorg.gradle.jvmargs="-Xmx4608m -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
     steps:
       - name: Check out Focus
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -93,7 +99,7 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
       - name: Verify unmodified upstream build
-        if: inputs.check_baseline
+        if: inputs.check_baseline && !inputs.link_only
         working-directory: upstream
         run: |
           ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-configuration-cache
@@ -109,9 +115,11 @@ jobs:
           git apply --index ../patches/hide-podcasts.patch
           test "$(bash scripts/ios_version.sh)" = "${UPSTREAM_TAG#v}"
       - name: Compile the simulator tests
+        if: "!inputs.link_only"
         working-directory: upstream
         run: ./gradlew :shared:linkDebugTestIosSimulatorArm64 --no-configuration-cache --info
       - name: Test podcast hiding on iOS Simulator
+        if: "!inputs.link_only"
         working-directory: upstream
         run: |
           device=$(xcrun simctl list devices available --json | python3 -c '
@@ -124,12 +132,23 @@ jobs:
           trap 'xcrun simctl shutdown "$device" || true' EXIT
           xcrun simctl bootstatus "$device" -b
           ./gradlew :shared:iosSimulatorArm64Test --device "$device" --tests '*HomePageParsingTest*' --no-configuration-cache
-      - name: Build device IPA
+      - name: Link device framework
         working-directory: upstream
+        env:
+          GRADLE_OPTS: ${{ env.RELEASE_GRADLE_OPTS }}
         run: |
-          ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-configuration-cache
-          ./scripts/build_ios.sh --ipa
+          sysctl -n hw.memsize
+          ./gradlew --stop
+          ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-configuration-cache --info
+          lipo shared/build/bin/iosArm64/releaseFramework/Shared.framework/Shared -verify_arch arm64
+      - name: Build device IPA
+        if: "!inputs.link_only"
+        working-directory: upstream
+        env:
+          GRADLE_OPTS: ${{ env.RELEASE_GRADLE_OPTS }}
+        run: ./scripts/build_ios.sh --ipa
       - name: Verify and collect release files
+        if: "!inputs.link_only"
         env:
           FOCUS_TAG: ${{ needs.resolve.outputs.focus_tag }}
         run: |
@@ -156,6 +175,7 @@ jobs:
             tar -czf "release/Metrolist-Focus-$FOCUS_TAG-source.tar.gz" -C upstream --null -T -
           (cd release && shasum -a 256 ./*.ipa ./*.tar.gz > SHA256SUMS.txt)
       - name: Upload verified release files
+        if: "!inputs.link_only"
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ needs.resolve.outputs.focus_tag }}
@@ -164,6 +184,7 @@ jobs:
 
   publish:
     needs: [resolve, package]
+    if: "!inputs.link_only"
     runs-on: ubuntu-latest
     permissions:
       contents: write
