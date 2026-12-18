@@ -1,0 +1,186 @@
+name: Build Metrolist Focus IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: Stable upstream tag. Leave blank for the latest stable release.
+        type: string
+      focus_revision:
+        description: Focus revision for this upstream release.
+        type: string
+        default: '1'
+      check_baseline:
+        description: Build the upstream IPA once to verify the runner and toolchain.
+        type: boolean
+        default: false
+  schedule:
+    - cron: '27 13 * * 1'
+
+concurrency: metrolist-focus-release
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      upstream_tag: ${{ steps.release.outputs.upstream_tag }}
+      upstream_commit: ${{ steps.release.outputs.upstream_commit }}
+      focus_tag: ${{ steps.release.outputs.focus_tag }}
+      build: ${{ steps.release.outputs.build }}
+    steps:
+      - name: Resolve the stable release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: MetrolistGroup/Metrolist
+          REQUESTED_TAG: ${{ inputs.upstream_tag }}
+          FOCUS_REVISION: ${{ inputs.focus_revision || '1' }}
+        run: |
+          if [[ -n "$REQUESTED_TAG" ]]; then
+            [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            upstream_tag=$(gh api "repos/$UPSTREAM/releases/tags/$REQUESTED_TAG" --jq 'select(.draft == false and .prerelease == false) | .tag_name')
+          else
+            upstream_tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          fi
+          [[ "$upstream_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$FOCUS_REVISION" =~ ^[1-9][0-9]*$ ]]
+          upstream_commit=$(gh api "repos/$UPSTREAM/commits/$upstream_tag" --jq .sha)
+          [[ "$upstream_commit" =~ ^[a-f0-9]{40}$ ]]
+          focus_tag="$upstream_tag-focus.$FOCUS_REVISION"
+          echo "Resolved $upstream_tag to $upstream_commit for $focus_tag"
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$focus_tag\") | .tag_name")
+          {
+            echo "upstream_tag=$upstream_tag"
+            echo "upstream_commit=$upstream_commit"
+            echo "focus_tag=$focus_tag"
+            if [[ -z "$existing" ]]; then
+              echo 'build=true'
+            else
+              echo 'build=false'
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 70
+    env:
+      ORG_GRADLE_PROJECT_org.gradle.workers.max: '2'
+    steps:
+      - name: Check out Focus
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check out pinned upstream source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: MetrolistGroup/Metrolist
+          ref: ${{ needs.resolve.outputs.upstream_commit }}
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - name: Set up JDK 25
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Check toolchain
+        run: |
+          java -version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+      - name: Verify unmodified upstream build
+        if: inputs.check_baseline
+        working-directory: upstream
+        run: |
+          ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-configuration-cache
+          ./scripts/build_ios.sh --ipa
+          unzip -tq dist/Metrolist.ipa
+          rm dist/Metrolist.ipa
+      - name: Apply Focus patch
+        working-directory: upstream
+        env:
+          UPSTREAM_TAG: ${{ needs.resolve.outputs.upstream_tag }}
+        run: |
+          git apply --check --index ../patches/hide-podcasts.patch
+          git apply --index ../patches/hide-podcasts.patch
+          test "$(./scripts/ios_version.sh)" = "${UPSTREAM_TAG#v}"
+      - name: Test podcast hiding on iOS Simulator
+        working-directory: upstream
+        run: |
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(device["udid"] for runtime, items in devices.items()
+                     if ".iOS-" in runtime for device in items
+                     if device["name"].startswith("iPhone")))
+          ')
+          trap 'xcrun simctl shutdown "$device" || true' EXIT
+          xcrun simctl bootstatus "$device" -b
+          ./gradlew :shared:iosSimulatorArm64Test --device "$device" --tests '*HomePageParsingTest*' --no-configuration-cache
+      - name: Build device IPA
+        working-directory: upstream
+        run: |
+          ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-configuration-cache
+          ./scripts/build_ios.sh --ipa
+      - name: Verify and collect release files
+        env:
+          FOCUS_TAG: ${{ needs.resolve.outputs.focus_tag }}
+        run: |
+          mkdir release
+          ipa="Metrolist-Focus-$FOCUS_TAG.ipa"
+          cp upstream/dist/Metrolist.ipa "release/$ipa"
+          unzip -tq "release/$ipa"
+          extracted=$(mktemp -d)
+          unzip -q "release/$ipa" -d "$extracted"
+          apps=("$extracted"/Payload/*.app)
+          [[ ${#apps[@]} == 1 && -d "${apps[0]}" ]]
+          app="${apps[0]}"
+          widget="$app/PlugIns/MetrolistWidget.appex"
+          [[ -d "$widget" ]]
+          codesign --verify --deep --strict "$app"
+          for bundle in "$app" "$widget"; do
+            codesign -d --entitlements - "$bundle" > "$extracted/entitlements.plist"
+            group=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' "$extracted/entitlements.plist")
+            [[ "$group" == group.com.metrolist.MetrolistApp ]]
+          done
+
+          # Read tracked files from the patched tree, including pinned submodules.
+          git -C upstream ls-files --recurse-submodules -z |
+            tar -czf "release/Metrolist-Focus-$FOCUS_TAG-source.tar.gz" -C upstream --null -T -
+          (cd release && shasum -a 256 ./*.ipa ./*.tar.gz > SHA256SUMS.txt)
+      - name: Upload verified release files
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ needs.resolve.outputs.focus_tag }}
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.resolve.outputs.focus_tag }}
+          path: release
+      - name: Publish the Focus release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOCUS_TAG: ${{ needs.resolve.outputs.focus_tag }}
+          UPSTREAM_TAG: ${{ needs.resolve.outputs.upstream_tag }}
+          UPSTREAM_COMMIT: ${{ needs.resolve.outputs.upstream_commit }}
+        run: |
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          cat > "$RUNNER_TEMP/focus-notes.md" <<EOF
+          Built from [$UPSTREAM_TAG](https://github.com/MetrolistGroup/Metrolist/tree/$UPSTREAM_COMMIT) with the Focus podcast-hiding patch. The app uses an ad hoc signature. Install it through AltStore to sign it for your iPhone.
+
+          The source archive contains the patched upstream tree, including submodules. This release's Git tag points to the Focus workflow and patch used for the build.
+          EOF
+          gh release create "$FOCUS_TAG" release/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Metrolist Focus $FOCUS_TAG" --notes-file "$RUNNER_TEMP/focus-notes.md"

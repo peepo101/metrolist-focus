@@ -1,0 +1,145 @@
+diff --git a/shared/src/commonMain/kotlin/com/metrolist/shared/settings/Settings.kt b/shared/src/commonMain/kotlin/com/metrolist/shared/settings/Settings.kt
+index b7942d2..f917ad4 100644
+--- a/shared/src/commonMain/kotlin/com/metrolist/shared/settings/Settings.kt
++++ b/shared/src/commonMain/kotlin/com/metrolist/shared/settings/Settings.kt
+@@ -389,7 +389,7 @@ class Settings(
+     var explicitOnly by preference(ExplicitOnlyKey, false)
+     var hideVideoSongs by preference(false)
+     var hideNonMusicalVideos by preference(HideNonMusicalVideosKey, false)
+-    var hidePodcasts by preference(false)
++    val hidePodcasts: Boolean get() = true
+     var hidePlaylistRecommendations by preference(HidePlaylistRecommendationsKey, false)
+     var hideShortSongs by preference(HideShortSongsKey, false)
+     var minimumSongDurationSeconds by preference(MinimumSongDurationSecondsKey, 30)
+@@ -1605,6 +1605,7 @@ internal val retiredPortableSettingTypes =
+     mapOf(
+         CanvasCacheSizeKey to SettingType.INT,
+         AnimatedCoverCacheSizeKey to SettingType.INT,
++        "hidePodcasts" to SettingType.BOOLEAN,
+         "keepScreenOn" to SettingType.BOOLEAN,
+         "sleepTimerDefaultAtTimeOfDay" to SettingType.BOOLEAN,
+         "sleepTimerDefaultTimeOfDayMinutes" to SettingType.INT,
+diff --git a/shared/src/commonMain/kotlin/com/metrolist/shared/ui/settings/ContentSettingsRegistration.kt b/shared/src/commonMain/kotlin/com/metrolist/shared/ui/settings/ContentSettingsRegistration.kt
+index 65ff386..a6e4a6c 100644
+--- a/shared/src/commonMain/kotlin/com/metrolist/shared/ui/settings/ContentSettingsRegistration.kt
++++ b/shared/src/commonMain/kotlin/com/metrolist/shared/ui/settings/ContentSettingsRegistration.kt
+@@ -26,7 +26,6 @@ import com.metrolist.shared.settings.AiSlopBlocklist
+ import com.metrolist.shared.settings.BlockedContent
+ import com.metrolist.shared.settings.Settings
+ import com.metrolist.shared.settings.SongShareLink
+-import com.metrolist.shared.settings.updateDefaultOpenTab
+ import com.metrolist.shared.ui.icons.MetrolistIcons
+ import kotlinx.coroutines.launch
+ import org.jetbrains.compose.resources.stringResource
+@@ -195,19 +194,6 @@ internal fun SettingsUiRegistryBuilder.registerContentSettings(host: SharedSetti
+                 BlockedContent.contentFiltersChanged()
+                 host.onSettingChanged(SettingsChangeEffect.CONTENT, null)
+             }
+-            switch(
+-                id = "hidePodcasts",
+-                title = stringResource(Res.string.hide_podcasts),
+-                description = stringResource(Res.string.hide_podcasts_desc),
+-                checked = settings.hidePodcasts,
+-            ) {
+-                settings.hidePodcasts = it
+-                if (it && settings.defaultOpenTab == "PODCASTS") {
+-                    settings.updateDefaultOpenTab("LIBRARY")
+-                }
+-                BlockedContent.contentFiltersChanged()
+-                host.onSettingChanged(SettingsChangeEffect.CONTENT, null)
+-            }
+             switch(
+                 id = "hidePlaylistRecommendations",
+                 title = stringResource(Res.string.hide_playlist_recommendations),
+diff --git a/shared/src/commonMain/kotlin/com/metrolist/shared/ui/settings/SettingsOrdering.kt b/shared/src/commonMain/kotlin/com/metrolist/shared/ui/settings/SettingsOrdering.kt
+index 58eae35..c9d46b3 100644
+--- a/shared/src/commonMain/kotlin/com/metrolist/shared/ui/settings/SettingsOrdering.kt
++++ b/shared/src/commonMain/kotlin/com/metrolist/shared/ui/settings/SettingsOrdering.kt
+@@ -120,7 +120,6 @@ internal fun List<SettingsGroupRegistration>.prioritized(page: SettingsPageId):
+                         "hideExplicit",
+                         "hideVideoSongs",
+                         "hideNonMusicalVideos",
+-                        "hidePodcasts",
+                         "hidePlaylistRecommendations",
+                         "blockAiArtists",
+                         "hideShortSongs",
+diff --git a/shared/src/commonTest/kotlin/com/metrolist/shared/api/HomePageParsingTest.kt b/shared/src/commonTest/kotlin/com/metrolist/shared/api/HomePageParsingTest.kt
+index acb839f..d0a2455 100644
+--- a/shared/src/commonTest/kotlin/com/metrolist/shared/api/HomePageParsingTest.kt
++++ b/shared/src/commonTest/kotlin/com/metrolist/shared/api/HomePageParsingTest.kt
+@@ -14,7 +14,12 @@ import com.metrolist.shared.model.isDesktopHomeDiscoverySection
+ import com.metrolist.shared.model.isHeardInShortsSection
+ import com.metrolist.shared.model.isQuickPicksSection
+ import com.metrolist.shared.model.mergeAndDeduplicateHomeSections
++import com.metrolist.shared.settings.LibraryFilterType
++import com.metrolist.shared.settings.PortableSetting
++import com.metrolist.shared.settings.PortableSettings
++import com.metrolist.shared.settings.SettingType
+ import com.metrolist.shared.settings.Settings
++import com.metrolist.shared.settings.initialLibraryFilter
+ import com.metrolist.shared.viewmodels.HomeViewModel.HomeUiState
+ import com.metrolist.shared.viewmodels.uncategorizedHomeSections
+ import com.metrolist.shared.viewmodels.withoutBlockedContent
+@@ -648,7 +653,21 @@ class HomePageParsingTest {
+         }
+ 
+     @Test
+-    fun homeKeepsPodcastLibraryShelvesSeparateFromSavedAlbums() =
++    fun podcastHidingIgnoresLegacyPreferencesAndBackups() {
++        assertTrue(Settings.shared.hidePodcasts)
++        val storage = MapSettings().apply { putBoolean("hidePodcasts", false) }
++        val existing = Settings(storage)
++        assertTrue(existing.hidePodcasts)
++        existing.defaultOpenTab = "PODCASTS"
++        assertEquals(LibraryFilterType.ALL, existing.initialLibraryFilter())
++
++        val backup = PortableSettings(entries = listOf(PortableSetting("hidePodcasts", SettingType.BOOLEAN, "false")))
++        Settings.shared.importBackupSettings(backup)
++        assertTrue(Settings.shared.hidePodcasts)
++    }
++
++    @Test
++    fun homeHidesPodcastLibraryItemsAndKeepsSavedAlbums() =
+         runBlocking {
+             for (browseId in listOf("FEmusic_library_non_music_audio_list", "FEmusic_library_podcasts")) {
+                 for (podcastsFirst in listOf(false, true)) {
+@@ -672,14 +691,14 @@ class HomePageParsingTest {
+                     val shelves = if (podcastsFirst) "$shows,$music" else "$music,$shows"
+                     val page = repository("""{"contents":{"sectionListRenderer":{"contents":[$shelves]}}}""").getHomePageData()
+                     val source = page.sections.single { it.title == "Your shows" }
+-                    assertIs<PodcastItem>(source.items.single())
++                    assertTrue(source.items.isEmpty())
+                     assertEquals("shows-params", source.params)
+                     assertEquals("shows-next", source.continuation)
+ 
+                     fun visible(sections: List<HomeSection>) = uncategorizedHomeSections(mergeAndDeduplicateHomeSections(sections))
+ 
+                     val sections = visible(page.sections)
+-                    assertEquals(source, sections.single { it.title == "Your shows" })
++                    assertTrue(sections.none { it.title == "Your shows" })
+                     assertTrue(sections.single { it.title == "De tu biblioteca" }.items.all { it is AlbumItem })
+                     assertFalse(source.isDesktopHomeDiscoverySection())
+ 
+@@ -688,17 +707,11 @@ class HomePageParsingTest {
+                             .getHomeSectionsContinuation("next-page", loadAllPages = false)
+                     assertEquals(sections, visible(continued))
+ 
+-                    val restored = HomeUiState(data = page.sections, sections = page.sections).withoutBlockedContent()
+-                    assertEquals(source, restored.sections.single { it.title == "Your shows" })
+-                    Settings.shared.hidePodcasts = true
+-                    assertTrue(
+-                        restored
+-                            .withoutBlockedContent()
+-                            .sections
+-                            .flatMap { it.items }
+-                            .none { it is PodcastItem },
+-                    )
+-                    Settings.shared.hidePodcasts = false
++                    val cachedShow = source.copy(items = listOf(PodcastItem("MPSPPL_show", "Saved show", null)))
++                    val cachedSections = page.sections.map { if (it == source) cachedShow else it }
++                    val restored = HomeUiState(data = cachedSections, sections = cachedSections).withoutBlockedContent()
++                    assertTrue(restored.sections.flatMap { it.items }.none { it is PodcastItem })
++                    assertTrue(restored.sections.single { it.title == "De tu biblioteca" }.items.all { it is AlbumItem })
+                 }
+             }
+         }
