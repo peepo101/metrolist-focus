@@ -108,6 +108,9 @@ jobs:
           git apply --check --index ../patches/hide-podcasts.patch
           git apply --index ../patches/hide-podcasts.patch
           test "$(bash scripts/ios_version.sh)" = "${UPSTREAM_TAG#v}"
+      - name: Compile the simulator tests
+        working-directory: upstream
+        run: ./gradlew :shared:linkDebugTestIosSimulatorArm64 --no-configuration-cache --info
       - name: Test podcast hiding on iOS Simulator
         working-directory: upstream
         run: |
