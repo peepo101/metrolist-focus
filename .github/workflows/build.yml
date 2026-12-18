@@ -178,7 +178,7 @@ jobs:
           [[ -d "$widget" ]]
           codesign --verify --deep --strict "$app"
           for bundle in "$app" "$widget"; do
-            codesign -d --entitlements - "$bundle" > "$extracted/entitlements.plist"
+            codesign -d --entitlements - --xml "$bundle" > "$extracted/entitlements.plist"
             group=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' "$extracted/entitlements.plist")
             [[ "$group" == group.com.metrolist.MetrolistApp ]]
           done
